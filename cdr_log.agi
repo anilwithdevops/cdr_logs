@@ -1,0 +1,351 @@
+#!/usr/bin/perl
+
+#For logger
+use File::Basename;
+my $base_dirname = dirname(__FILE__);
+########### START GET DB Connection Handlers ###########
+$Get_dbHandler = 'Y';
+$Get_dbHandler_log = 'N';
+$Get_dbHandler_lead = 'N';
+$Get_dbHandler_txn = 'N';
+$Get_dbHandler_dnc = 'N';
+$Get_dbHandler_call_limits = 'N';
+$Get_dbHandler_call_tracking = 'Y';
+$Get_dbHandler_agent_tracking = 'Y';
+########### END GET DB Connection Handlers ###########
+require "$base_dirname/convox_dbconnect.agi";
+
+$now_date_epoch = time();
+$callerid_date  = "V".strftime("%Y%m%d%H%M%S",localtime(time));
+
+use Asterisk::AGI;
+use Date::Parse;
+use Time::Piece;
+$AGI = new Asterisk::AGI;
+my %input = $AGI->ReadParse();
+
+$current_server_ip = &getScriptRunningServerIP();
+
+$logString = "[Asterisk Variables :";
+
+for(my $i=0; $i< scalar @ARGV ; $i++){
+        $logString .= $ARGV[$i]."|";
+}
+$logString = substr($logString,0,-1)."]";
+if($enable_agi_log eq "Y"){system("$convox_core/convox_log.pl \"agi\" \"".basename($0)."\" \"INFO\" \"$logString\" \&");}
+
+if(length($ARGV[0])>1)
+  {
+   $ACTION=$ARGV[0];
+   if($ACTION =~ /^CDR_LOG$/ || $ACTION =~ /^AGENT_CDR_LOG$/)
+     {
+        $AGI->set_variable("ASTERISK_VERSION", "\"$asterisk_version\"");
+
+        $extension         = $ARGV[1];
+        $callerid          = $ARGV[2];
+        if($callerid =~ /^$/)
+          {
+            $callerid=$callerid_date;
+            $AGI->set_variable("CALLERID(num)", "\"$callerid\"");
+          }
+
+        $callerid          = substr($callerid,-10);
+        $AGI->set_variable("CALLERID(num)", "\"$callerid\"");
+
+        $uniqueid          = $ARGV[3];
+        ($uniqueid,$precision) = split(/[.]/,$uniqueid);
+        $channel           = $ARGV[4];
+        $call_type         = "incoming";
+        if(length($ARGV[5])>0)
+          {
+           $call_type      = $ARGV[5];
+          }
+        if(length($ARGV[6])<1) {$ARGV[6] = "NA"; }
+        if(length($ARGV[7])<1) {$ARGV[7] = "NA"; }
+        $clid = substr($ARGV[2],-10);
+        $clid = trim($clid);
+        if(length($clid)>0)
+          {
+            $revclid = "2335676689";
+            $revclid = trim($revclid);
+          }
+          #if(length($Route_Name)<1){$Route_Name = "NA";};
+         $Route_Name = "NA";
+        $traverse_path     = "Route_Name:".$Route_Name."~DNID:".$ARGV[6]."~ANI:".$ARGV[7];
+        if(length($ARGV[8])>0 && ($call_type eq "outgoing") )
+          {
+             $call_referenceno = $ARGV[8];
+             $callerid         = substr($call_referenceno,0,length($call_referenceno)-10);
+	     $unique_referenceno = $ARGV[13];
+	     $unique_referenceno =~ s/^\s+|\s+$//g;
+
+             $AGI->set_variable("CALLREFERENCE", "\"$call_referenceno\"");
+             $AGI->set_variable("UNIQUEREFERENCE", "\"$unique_referenceno\"");
+          }
+        else
+         {
+           $call_referenceno  = "$callerid$now_date_epoch";
+	   $unique_referenceno = trim($ARGV[13]);
+	   $unique_referenceno =~ s/^\s+|\s+$//g;
+           $AGI->set_variable("CALLREFERENCE", "\"$call_referenceno\"");
+           $AGI->set_variable("UNIQUEREFERENCE", "\"$unique_referenceno\"");
+         }
+        $AGI->set_variable("TRAVERSE_PATH","\"$traverse_path\"");
+        $AGI->set_variable("ROUTE_NAME","\"$Route_Name\"");
+        $AGI->set_variable("DIDNUM","\"$ARGV[6]\"");
+
+        $call_mode = "inbound";
+        if(length($ARGV[9])>0)
+          {
+           $call_mode      = $ARGV[9];
+          }
+        if($ARGV[9] eq '')
+          {
+           $call_mode      = 'manual';
+          }
+          $agent_cond ='';
+          $campaign_id = $ARGV[12];
+          #$unique_referenceno = $ARGV[13];
+          $agent_tracking_cdr_log_buffer = $agent_tracking_cdr_log_buffer."_".$campaign_id;
+          if($ACTION =~ /^AGENT_CDR_LOG$/){$agent_cond = ",agent_id='".$ARGV[10]."',actionid='".$ARGV[11]."',did_num='".$ARGV[14]."' ";}else{$agent_cond = ",did_num='".$ARGV[6]."' ";}
+        $Query = "INSERT INTO $agent_tracking_cdr_log_buffer SET server_ip='$current_server_ip',phone_number='$callerid',extension='$extension',entry_date=NOW(),uniqueid='$uniqueid',channel='$channel',call_hit_referenceno='$call_referenceno',call_type='$call_type',call_mode='$call_mode',traverse_path='$traverse_path',route_name='$Route_Name',unique_referenceno='$unique_referenceno' $agent_cond;";$lineNo = __LINE__;
+        print STDERR "Query:$Query\n";
+        my $start = gettimeofday();
+        $affected_rows = $dbHandler_agent_tracking->do($Query);
+         my $end = gettimeofday();
+        my $elapsedTime = &elapsedTime($end,$start);
+
+	$cdr_log_id = $dbHandler_agent_tracking->last_insert_id(undef, undef,$agent_tracking_cdr_log_buffer,'cdr_id');
+        $AGI->set_variable("CDRLOGID","\"$cdr_log_id\"");
+
+        $logString ="[".$call_referenceno."][Action : ".$ACTION."][Insert Query][Query : ".$Query."][Affected Rows : ".$affected_rows."][Line Number : ".$lineNo."]".$elapsedTime;
+        if($enable_agi_log eq "Y"){system("$convox_core/convox_log.pl \"agi\" \"".basename($0)."\" \"DEBUG\" \"$logString\" \&");}
+
+   }
+  elsif($ACTION =~/^CDR_UPDATE_LOG$/)
+   {
+     $callerid          = $ARGV[1];
+     $call_referenceno  = $ARGV[2];
+     $call_end_node     = $ARGV[3];
+     $status            = $ARGV[4];
+     $hangup_cause_code = $ARGV[5];
+     $billsec           = $ARGV[6];
+     $uniqueid          = $ARGV[7];
+     $channel           = $ARGV[8];
+     $completed_by      = $ARGV[9];
+     $call_type         = $ARGV[10];
+     $action_type       = $ARGV[11];
+     $process_name      = $ARGV[13];
+
+     $call_mode         = $ARGV[14];
+     ################# node duration #################
+     $ivr_start_epoch   = $ARGV[15];
+     $ivr_end_epoch     = $ARGV[16];
+     if($call_end_node eq "1") #IVR
+       {
+         if(length($ivr_end_epoch)<1)
+           {
+             $ivr_end_epoch = time();
+           }
+       }
+     $queue_start_epoch                 = $ARGV[17];
+     $queue_end_epoch                   = $ARGV[18];
+     $ringing_start_epoch               = $ARGV[19];
+     $ringing_end_epoch                 = $ARGV[20];
+     $did_num                           = $ARGV[21];
+     $queue_id                          = $ARGV[22];
+     $vm_start_epoch                    = $ARGV[23];
+     $cdr_log_id                        = $ARGV[24];
+     #$vm_end_epoch                     = $ARGV[24];
+     #$callforward_start_epoch          = $ARGV[25];
+     #$callforward_end_epoch            = $ARGV[26];
+     #$recordingstudio_start_epoch      = $ARGV[27];
+     #$recordingstudio_end_epoch                = $ARGV[28];
+     $CALLBACK_REFRENCE_ID              = $ARGV[25];
+     $LAN_NO                            = $ARGV[26];
+     $campaign_id                       = $ARGV[27];
+     $unique_referenceno 		            = $ARGV[28];
+$ringing_end_epoch=str2time($ringing_end_epoch);
+$agent_tracking_cdr_log_buffer = $agent_tracking_cdr_log_buffer."_".$campaign_id;
+print STDERR "\n $ringing_start_epoch > $ringing_end_epoch \n";
+if($ringing_start_epoch > $ringing_end_epoch)
+{$ringing_end_epoch=$ARGV[23];}
+if($queue_start_epoch ne "" && $queue_end_epoch ne "")
+{
+        $queue_node_duration_new=",queue_node_duration=($queue_end_epoch-$queue_start_epoch)";
+}
+if($ivr_start_epoch ne "" && $ivr_end_epoch ne "")
+{$stmt.=",ivr_node_duration=($ivr_end_epoch-$ivr_start_epoch)";}
+if($ringing_start_epoch ne "" && $ringing_end_epoch ne "" && $ringing_start_epoch > $queue_start_epoch)
+{$stmt.=",ringing_duration=($ringing_end_epoch-$ringing_start_epoch)";}
+#if($did_num ne "")
+#{$stmt.=",did_num='$did_num'";}
+if($queue_id ne "")
+{$stmt.=",queue_name='$queue_id'";}
+
+if($ringing_start_epoch ne "")
+{$stmt.=",call_connect_time=from_unixtime('$ringing_start_epoch')";}
+
+if($call_end_node eq "3")# "voicemail")
+  {
+    $stmt .=",voicemail_node_duration='$billsec'";
+  }
+
+if($call_end_node eq "5")#"recordingstudio")
+  {
+    $stmt .=",recordingstudio_node_duration='$billsec'";
+  }
+
+if($call_end_node eq "4")#"callforward")
+  {
+    $stmt .=",callforward_node_duration='$billsec'";
+  }
+
+if($call_end_node ne "2")#"acd")
+ {
+        $completed_by = "system";
+ }
+     if(!$status){$status = 'ABANDONED';}
+     if(($call_end_node eq "2") && ($call_type eq "outgoing") && ($action_type eq "HANGUP_OUT_CALL"))
+       {
+         $dialer_status="ABANDONED";
+         if(($ARGV[12]=~/^ANSWERED$/)||($ARGV[12]=~/^ANSWER$/))
+          {
+           $dialer_status="ANSWERED";
+          }
+        print STDERR"dialer_status:$dialer_status\n";
+       }
+     elsif(($call_end_node eq "2") && ($call_type eq "outgoing") && ($action_type ne "HANGUP_OUT_CALL_AGENT"))
+       {
+         $dialer_status = "ABANDONED";
+         if(($status =~ /^ANSWERED$/) || ($status =~/^ANSWER$/))
+           {
+             $dialer_status="ANSWERED";
+           }
+       }
+      elsif(($call_end_node eq "2") && ($call_type eq "incoming") && ($action_type eq "HANGUP_CALL"))
+       {
+         $dialer_status="ABANDONED";
+
+         $logString ="[In CDR_UPDATE_LOG ][Select Query][Query_select_log_buffer : ".$Query1."][Affected Rows : ".$affected_rows."][Line Number : ".$lineNo."]";
+         if($enable_agi_log eq "Y"){system("$convox_core/convox_log.pl \"agi\" \"".basename($0)."\" \"DEBUG\" \"$logString\" \&");}
+      }
+
+      elsif(($call_end_node eq "2") && ($call_type eq "incoming") && ($action_type eq "TRANSFERED_CALL_HANGUP"))
+       {
+         $dialer_status="MISSED";
+         if(($ARGV[12]=~/^ANSWERED$/)||($ARGV[12]=~/^ANSWER$/))
+          {
+           $dialer_status="ANSWERED";
+          }
+       }
+      elsif(($call_end_node eq "2") && ($call_type eq "outgoing") && ($action_type eq "HANGUP_OUT_CALL_AGENT"))
+       {
+         $dialer_status="MISSED";
+         if(($ARGV[12]=~/^ANSWERED$/)||($ARGV[12]=~/^ANSWER$/))
+          {
+           $dialer_status="ANSWERED";
+          }
+       }
+
+      #$Query = "UPDATE convoxccs_cdr_log_buffer SET call_end_node='$call_end_node',modified_date=NOW(),status='$status',billsec=TIME_TO_SEC(TIMEDIFF(NOW(),entry_date)),hangup_cause_code='$hangup_cause_code',completed_by='$completed_by',call_type='$call_type',dialer_status='$dialer_status',process='$process' WHERE call_referenceno='$call_referenceno'";
+     #print STDERR "Query:$Query\n";
+     #$affected_rows    = $dbHandler->do($Query);
+     $cdr_id_cond = "";
+     if($cdr_log_id>0){$cdr_id_cond = " AND cdr_id='$cdr_log_id' ";}
+
+     $Query1 = "SELECT cdr_id,dialer_status,billsec,completed_by,queue_node_duration FROM $agent_tracking_cdr_log_buffer WHERE call_hit_referenceno='$call_referenceno' AND unique_referenceno='$unique_referenceno' $cdr_id_cond ORDER BY cdr_id LIMIT 1;";$lineNo = __LINE__;
+     print STDERR "Query1:$Query1\n";
+     $sth1   = $dbHandler_agent_tracking->prepare($Query1);
+     my $start = gettimeofday();
+     $sth1->execute or die "executing : $Query1", $dbHandler_agent_tracking->errstr;
+     my $end = gettimeofday();
+     my $elapsedTime = &elapsedTime($end,$start);
+     $sth1rows = $sth1->rows;
+
+     if($sth1rows>0)
+       {
+         my $RowsCDR            = $sth1->fetchrow_hashref;
+         $CDR_cdr_id            = $RowsCDR->{"cdr_id"};
+         $CDR_dialer_status     = $RowsCDR->{"dialer_status"};
+         $CDR_billsec           = $RowsCDR->{"billsec"};
+         $CDR_completed_by      = $RowsCDR->{"completed_by"};
+         $CDR_queue_node_duration      = $RowsCDR->{"queue_node_duration"};
+
+         if($CDR_queue_node_duration<1){$stmt .= $queue_node_duration_new;}
+
+         
+         print STDERR "CDR_dialer_status:$CDR_dialer_status    CDR_completed_by:$CDR_completed_by|CDR_billsec:$CDR_billsec\n";
+
+         $logString = "[".$call_referenceno."][Action : ".$ACTION."][Got CDR Log Buffer Details][Query : ".$Query1."][Line Number : ".$lineNo."]".$elapsedTime."[".$CDR_cdr_id."|".$CDR_dialer_status."|".$CDR_billsec."|".$CDR_completed_by."]";
+         if($enable_agi_log eq "Y"){system("$convox_core/convox_log.pl \"agi\" \"".basename($0)."\" \"DEBUG\" \"$logString\" \&");}
+         $islive_cond = '';
+         if(($CDR_dialer_status !="ANSWERED")|| (length($CDR_dialer_status)<1))
+           {
+=pod
+             $Query = "UPDATE convoxccs_cdr_log_buffer SET call_end_node_id='$call_end_node',modified_date=NOW(),status='$status',billsec=TIME_TO_SEC(TIMEDIFF(NOW(),entry_date)), hangup_cause_code='$hangup_cause_code',completed_by='$completed_by',call_type='$call_type',dialer_status='$dialer_status',process_name='$process_name',islive=2  $stmt WHERE call_hit_referenceno='$call_referenceno';";$lineNo = __LINE__;
+
+
+            print STDERR "Query33:$Query\n";
+            my $start = gettimeofday();
+            $affected_rows    = $dbHandler->do($Query);
+            my $end = gettimeofday();
+            my $elapsedTime = &elapsedTime($end,$start);
+
+            $logString ="[".$call_referenceno."][Action : ".$ACTION."][Update Query][Query : ".$Query."][Affected Rows : ".$affected_rows."][Line Number : ".$lineNo."]".$elapsedTime;
+            if($enable_agi_log eq "Y"){system("$convox_core/convox_log.pl \"agi\" \"".basename($0)."\" \"DEBUG\" \"$logString\" \&");}
+=cut
+                $islive_cond = " ,islive=2 ";
+           }
+          elsif(($CDR_dialer_status =="ANSWERED") && ($CDR_billsec==0))
+           {
+=pod
+             $Query = "UPDATE convoxccs_cdr_log_buffer SET call_end_node_id='$call_end_node',modified_date=NOW(),status='$status',billsec=TIME_TO_SEC(TIMEDIFF(NOW(),entry_date)),hangup_cause_code='$hangup_cause_code',completed_by='$completed_by',call_type='$call_type',dialer_status='$dialer_status',process_name='$process_name',islive=2  $stmt WHERE call_hit_referenceno='$call_referenceno';";$lineNo = __LINE__;
+            print STDERR "Query44:$Query\n";
+            my $start = gettimeofday();
+            $affected_rows    = $dbHandler->do($Query);
+            my $end = gettimeofday();
+            my $elapsedTime = &elapsedTime($end,$start);
+
+            $logString ="[".$call_referenceno."][Action : ".$ACTION."][Update Query][Query : ".$Query."][Affected Rows : ".$affected_rows."][Line Number : ".$lineNo."]".$elapsedTime;
+            if($enable_agi_log eq "Y"){system("$convox_core/convox_log.pl \"agi\" \"".basename($0)."\" \"DEBUG\" \"$logString\" \&");}
+=cut
+                $islive_cond = " ,islive=2 ";
+           }
+           #$Query = "UPDATE convoxccs_cdr_log_buffer SET call_end_node_id='$call_end_node',modified_date=NOW(),status='$status',billsec=TIME_TO_SEC(TIMEDIFF(NOW(),entry_date)),hangup_cause_code='$hangup_cause_code',completed_by='$completed_by',call_type='$call_type',dialer_status='$dialer_status',process_name='$process_name' $islive_cond  $stmt WHERE call_hit_referenceno='$call_referenceno' $cdr_id_cond;";$lineNo = __LINE__;
+             $Query = "UPDATE $agent_tracking_cdr_log_buffer SET lan_no='$LAN_NO', callback_reference_id='$CALLBACK_REFRENCE_ID',call_end_node_id='$call_end_node',modified_date=NOW(),status='$status',billsec=TIME_TO_SEC(TIMEDIFF(NOW(),entry_date)),hangup_cause_code='$hangup_cause_code',completed_by='$completed_by',call_type='$call_type',dialer_status='$dialer_status',process_name='$process_name' $islive_cond  $stmt WHERE call_hit_referenceno='$call_referenceno' AND unique_referenceno='$unique_referenceno' $cdr_id_cond ORDER BY cdr_id LIMIT 1;";$lineNo = __LINE__;
+            print STDERR "Query44:$Query\n";
+            my $start = gettimeofday();
+            $affected_rows    = $dbHandler_agent_tracking->do($Query);
+            my $end = gettimeofday();
+            my $elapsedTime = &elapsedTime($end,$start);
+
+            $logString ="[".$call_referenceno."][Action : ".$ACTION."][Update Query][Query : ".$Query."][Affected Rows : ".$affected_rows."][Line Number : ".$lineNo."]".$elapsedTime;
+            if($enable_agi_log eq "Y"){system("$convox_core/convox_log.pl \"agi\" \"".basename($0)."\" \"DEBUG\" \"$logString\" \&");}
+       }else{
+                 $logString ="[".$call_referenceno."][Action : ".$ACTION."][Unable to Get CDR Log Buffer Details][Query : ".$Query1."][Line Number : ".$lineNo."]".$elapsedTime."[Reason : call_referenceno may not be '$call_referenceno' in convoxccs_cdr_log_buffer table]";
+                 if($enable_agi_log eq "Y"){system("$convox_core/convox_log.pl \"agi\" \"".basename($0)."\" \"INFO\" \"$logString\" \&");}
+
+       }
+       $sth1->finish();
+
+   }
+
+ } #if(length($ARGV[0])>1)
+
+# trim function to remove whitespace from the start and end of the string
+sub trim($)
+{
+        my $string = shift;
+        $string =~ s/^\s+//;
+        $string =~ s/\s+$//;
+        return $string;
+} # END OF trim sub-routine
+
+END {
+ $dbconnect = &close_db_connections();
+        $logString ="[".$dbconnect."][Line Number: ".$lineNo."]";
+              if($enable_agi_log eq "Y"){system("$convox_core/convox_log.pl \"agi\" \"".basename($0)."\" \"DEBUG\" \"$logString\" \&");}
+
+}
+
